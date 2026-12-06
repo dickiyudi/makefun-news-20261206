@@ -1,73 +1,77 @@
-"""News image entrypoint: copy the bundled front page to the output dir.
+#!/usr/bin/env python3
+"""Render the 6 December 2026 front page.
 
-Pure standard library only. No rendering happens here: entry.png is a
-pre-rendered 1024x1024 newspaper front page bundled in this repo. The
-entrypoint verifies the PNG signature and its 1024x1024 IHDR dimensions,
-then copies it byte-for-byte to MAKEFUN_OUTPUT_DIR.
+This entry is a static image: the artwork lives in ``entry.png`` and this
+script only copies it into the grader's output directory, verifying that
+the file is a real PNG of the expected size first.
+
+Pure standard library only (``os`` / ``shutil`` / ``sys`` / ``pathlib``).
+No network access, no third-party dependencies, no side effects beyond
+writing the single output file.
 """
 
-import hashlib
 import os
 import shutil
-import struct
 import sys
 from pathlib import Path
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+SOURCE_NAME = "entry.png"
+OUTPUT_NAME = "entry.png"
 EXPECTED_WIDTH = 1024
 EXPECTED_HEIGHT = 1024
+MAX_BYTES = 1024 * 1024  # the entry must stay under 1 MiB
 
 
-def check_png(data):
-    """Return (ok, reason). Verifies magic bytes and IHDR dimensions."""
-    if len(data) < 33:
-        return False, "file too small to be a PNG"
-    if data[:8] != PNG_MAGIC:
-        return False, "bad PNG signature"
-    if data[12:16] != b"IHDR":
-        return False, "first chunk is not IHDR"
-    width, height = struct.unpack(">II", data[16:24])
-    if width != EXPECTED_WIDTH or height != EXPECTED_HEIGHT:
-        return False, "expected 1024x1024, got %dx%d" % (width, height)
-    return True, ""
+def _png_dimensions(data: bytes) -> tuple[int, int]:
+    """Read width/height from a PNG IHDR chunk (bytes 16..24)."""
+    width = int.from_bytes(data[16:20], "big")
+    height = int.from_bytes(data[20:24], "big")
+    return width, height
 
 
-def main():
+def main() -> int:
     here = Path(__file__).resolve().parent
-    src = here / "entry.png"
+    source = here / SOURCE_NAME
 
-    if not src.is_file():
-        print("entry.png not found next to main.py", file=sys.stderr)
+    out_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "output"))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    destination = out_dir / OUTPUT_NAME
+
+    data = source.read_bytes()
+    if data[:8] != PNG_MAGIC:
+        print("error: entry.png is not a PNG file", file=sys.stderr)
+        return 1
+    if len(data) < 33 or data[12:16] != b"IHDR":
+        print("error: entry.png has no valid IHDR chunk", file=sys.stderr)
         return 1
 
-    data = src.read_bytes()
-    if len(data) == 0:
-        print("entry.png is empty", file=sys.stderr)
+    width, height = _png_dimensions(data)
+    if (width, height) != (EXPECTED_WIDTH, EXPECTED_HEIGHT):
+        print(
+            f"error: entry.png is {width}x{height}, "
+            f"expected {EXPECTED_WIDTH}x{EXPECTED_HEIGHT}",
+            file=sys.stderr,
+        )
         return 1
-    ok, reason = check_png(data)
-    if not ok:
-        print("entry.png failed verification: %s" % reason, file=sys.stderr)
-        return 1
-
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR")
-    if not out_dir:
-        print("MAKEFUN_OUTPUT_DIR is not set", file=sys.stderr)
-        return 1
-
-    dest_dir = Path(out_dir)
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / "entry.png"
-    shutil.copyfile(src, dest)
-
-    copied = dest.read_bytes()
-    if copied != data:
-        print("copied file does not match entry.png", file=sys.stderr)
+    if len(data) > MAX_BYTES:
+        print(
+            f"error: entry.png is {len(data)} bytes, over the "
+            f"{MAX_BYTES} byte limit",
+            file=sys.stderr,
+        )
         return 1
 
-    digest = hashlib.sha256(data).hexdigest()
-    print("wrote %s (%d bytes, sha256 %s)" % (dest, len(data), digest))
+    shutil.copyfile(source, destination)
+
+    # Verify the copy landed byte-identical before reporting success.
+    if destination.read_bytes() != data:
+        print("error: output differs from entry.png", file=sys.stderr)
+        return 1
+
+    print(f"wrote {destination} ({len(data)} bytes, {width}x{height})")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())
